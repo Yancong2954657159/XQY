@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>XQY 粒子交互系统</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; color: white; font-family: 'Segoe UI', sans-serif; }
+        #info { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; background: rgba(0,0,0,0.5); padding: 15px; border-radius: 8px; border: 1px solid #333; }
+        h3 { margin: 0 0 10px 0; color: #00ffff; }
+        p { margin: 5px 0; font-size: 14px; color: #ccc; }
+        video { position: absolute; bottom: 10px; right: 10px; opacity: 0.2; transform: scaleX(-1); width: 240px; height: 180px; z-index: 5; border-radius: 8px; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 20px; color: #00ffff; letter-spacing: 2px; }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+    <div id="info">
+        <h3>XQY 粒子控制</h3>
+        <p>✊ <b>手合上/捏合:</b> 粒子汇聚成 "XQY"</p>
+        <p>🖐 <b>手张开:</b> 粒子分散成星云</p>
+    </div>
+    <div id="loading">SYSTEM INITIALIZING...</div>
+    <video id="input_video"></video>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+        import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+
+        // --- 配置 ---
+        const CONFIG = {
+            text: "XQY",
+            particleCount: 15000, // 粒子数量，越多越清晰但越吃性能
+            scatterRadius: 300,   // 散开的范围
+            colorClosed: new THREE.Color(0x00ffff), // 聚拢时的颜色 (青色)
+            colorOpen: new THREE.Color(0xff0055),   // 散开时的颜色 (玫红)
+        };
+
+        let scene, camera, renderer, particles, uniforms;
+        
+        // --- 1. 初始化场景 ---
+        function initScene() {
+            scene = new THREE.Scene();
+            // 添加一点雾效，让深处更有层次感
+            scene.fog = new THREE.FogExp2(0x050505, 0.002);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+            camera.position.z = 120;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        // --- 2. 创建粒子系统 ---
+        function createParticles(font) {
+            // 生成文字几何体
+            const geometry = new TextGeometry(CONFIG.text, {
+                font: font,
+                size: 50,
+                height: 5,
+                curveSegments: 10,
+                bevelEnabled: true,
+                bevelThickness: 1,
+                bevelSize: 0.5,
+                bevelSegments: 3
+            });
+            geometry.center();
+
+            // 提取目标坐标 (文字形态)
+            const targetPositions = [];
+            const posAttribute = geometry.attributes.position;
+            
+            // 采样点
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                // 随机采样几何体表面，或者循环顶点
+                // 为了简单且均匀，我们随机取索引，如果是面采样会更完美，但这里顶点足够密集
+                const index = i % posAttribute.count;
+                targetPositions.push(
+                    posAttribute.getX(index),
+                    posAttribute.getY(index),
+                    posAttribute.getZ(index)
+                );
+            }
+
+            // 随机初始坐标 (散开形态)
+            const randomPositions = [];
+            const randomDirections = []; // 用于炸开的方向
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const r = CONFIG.scatterRadius;
+                // 球形分布
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+                const x = r * Math.sin(phi) * Math.cos(theta);
+                const y = r * Math.sin(phi) * Math.sin(theta);
+                const z = r * Math.cos(phi);
+                
+                randomPositions.push(x, y, z);
+                randomDirections.push((Math.random()-0.5), (Math.random()-0.5), (Math.random()-0.5));
+            }
+
+            const bufferGeometry = new THREE.BufferGeometry();
+            bufferGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(randomPositions), 3));
+            bufferGeometry.setAttribute('targetPos', new THREE.BufferAttribute(new Float32Array(targetPositions), 3));
+            bufferGeometry.setAttribute('randomDir', new THREE.BufferAttribute(new Float32Array(randomDirections), 3));
+
+            // Shader
+            uniforms = {
+                uTime: { value: 0 },
+                uScatter: { value: 1.0 }, // 1.0 = 散开, 0.0 = 聚拢
+                uColorClosed: { value: CONFIG.colorClosed },
+                uColorOpen: { value: CONFIG.colorOpen }
+            };
+
+            const material = new THREE.ShaderMaterial({
+                uniforms: uniforms,
+                vertexShader: `
+                    uniform float uTime;
+                    uniform float uScatter;
+                    
+                    attribute vec3 targetPos;
+                    attribute vec3 randomDir;
+                    
+                    varying float vAlpha;
+                    varying vec3 vColor;
+                    uniform vec3 uColorClosed;
+                    uniform vec3 uColorOpen;
+
+                    // 伪随机
+                    float hash(float n) { return fract(sin(n) * 43758.5453123); }
+
+                    void main() {
+                        // 1. 计算当前基础位置
+                        // 当 uScatter 为 0 时，位置是 targetPos (文字)
+                        // 当 uScatter 为 1 时，我们让它基于 targetPos 向外炸开，或者直接使用随机位置
+                        // 这里我们混合：文字位置 <-> (文字位置 + 随机向量 * 距离)
+                        
+                        vec3 pos = targetPos;
+                        
+                        // 散开逻辑：基于噪点的布朗运动 + 爆炸
+                        float noise = sin(uTime * 0.5 + position.x * 0.1) * 20.0;
+                        
+                        // 目标：完全散开时的位置
+                        vec3 scatteredPos = position + (randomDir * 100.0) + vec3(noise);
+
+                        // 核心混合
+                        vec3 finalPos = mix(targetPos, scatteredPos, uScatter);
+
+                        // 添加持续的悬浮动画，让粒子永远是活的
+                        finalPos.x += sin(uTime + position.y) * (2.0 * uScatter); 
+                        finalPos.y += cos(uTime + position.x) * (2.0 * uScatter);
+
+                        vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
+                        
+                        // 粒子大小：散开时稍微大一点，聚拢时小而精细
+                        gl_PointSize = (4.0 + uScatter * 3.0) * (50.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+
+                        // 颜色混合
+                        vColor = mix(uColorClosed, uColorOpen, uScatter);
+                        
+                        // 透明度：散开时稍微透明一点
+                        vAlpha = 1.0 - (uScatter * 0.4);
+                    }
+                `,
+                fragmentShader: `
+                    varying float vAlpha;
+                    varying vec3 vColor;
+
+                    void main() {
+                        // 圆形切割
+                        vec2 coord = gl_PointCoord - vec2(0.5);
+                        if(length(coord) > 0.5) discard;
+
+                        // 简单的光晕中心亮，边缘暗
+                        float strength = 1.0 - (length(coord) * 2.0);
+                        strength = pow(strength, 1.5);
+
+                        gl_FragColor = vec4(vColor, vAlpha * strength);
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            particles = new THREE.Points(bufferGeometry, material);
+            scene.add(particles);
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        // --- 3. 动画循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            if (uniforms) {
+                uniforms.uTime.value += 0.02;
+                
+                // 平滑插值：让散开/聚拢的过程有动画感，而不是瞬间切换
+                // currentVal += (targetVal - currentVal) * speed
+                uniforms.uScatter.value += (targetScatter - uniforms.uScatter.value) * 0.08;
+            }
+            
+            // 稍微旋转一下场景，增加3D感
+            if(particles) {
+                particles.rotation.y += 0.001;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // --- 4. 视觉处理 (MediaPipe) ---
+        let targetScatter = 1.0; // 默认散开 (1.0)
+        const videoElement = document.getElementById('input_video');
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // 算法核心：检测手掌张开程度
+                // 我们计算 拇指指尖(4) 与 食指指尖(8) 的距离
+                // 同时也可以参考 食指指尖(8) 与 手腕(0) 的距离来辅助判断
+                
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                
+                // 计算欧几里得距离
+                const distance = Math.sqrt(
+                    Math.pow(thumbTip.x - indexTip.x, 2) + 
+                    Math.pow(thumbTip.y - indexTip.y, 2)
+                );
+
+                // 阈值判断
+                // 通常捏合时距离 < 0.05，张开时 > 0.1
+                // 映射：距离越小 -> targetScatter 趋向 0 (聚拢)
+                // 距离越大 -> targetScatter 趋向 1 (分散)
+
+                // 简单的线性映射
+                // 0.03 (紧闭) -> 0.2 (张开阈值)
+                let openness = (distance - 0.03) * 6.0; 
+                openness = Math.max(0, Math.min(1, openness)); // 限制在 0~1 之间
+
+                targetScatter = openness;
+            } else {
+                // 如果没有检测到手，自动慢慢散开，变成待机模式
+                targetScatter = 1.0; 
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        hands.onResults(onResults);
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 320,
+            height: 240
+        });
+        cameraUtils.start();
+
+        // --- 启动 ---
+        initScene();
+        animate();
+
+        // 加载字体
+        const loader = new FontLoader();
+        loader.load('https://unpkg.com/three@0.160.0/examples/fonts/helvetiker_bold.typeface.json', function (font) {
+            createParticles(font);
+        });
+
+    </script>
+</body>
+</html>
